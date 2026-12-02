@@ -11,6 +11,7 @@ import '../../../../common/widgets/pickers/custom_time_picker_dialog.dart';
 import '../../../../common/widgets/primary_button.dart';
 import '../../../../config/style/colors.dart';
 import '../../../employees/domain/cubit/employees_picker_cubit.dart';
+import '../../../login/data/models/user_role.dart';
 import '../../../service/domain/bloc/service_bloc.dart';
 import '../../../settings/domain/bloc/clients_bloc.dart';
 import '../../../settings/domain/cubit/client_picker_cubit.dart';
@@ -67,7 +68,15 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
   bool anyEmployeeSelected = true;
   bool anyServiceSelected = true;
 
+  /// Termin je već počeo ili prošao. Datum i vrijeme se tada ne mogu mijenjati.
   bool isSlotInPast = false;
+
+  /// Prošli termin se ne može mijenjati: ili nije više dan kad je istekao,
+  /// ili ga zaposleni nije dodijeljen (admin može sve termine tog dana).
+  bool isReadOnly = false;
+
+  /// Razlog zaključavanja, prikazuje se u upozorenju.
+  String? _readOnlyReason;
 
   /// Čeka se SlotSaved ili greška iz SlotBloc-a; ekran se zatvara tek kad je
   /// termin sačuvan, da korisnik ne izgubi unos ako snimanje ne uspije.
@@ -90,6 +99,8 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
     final eventIndex = random.nextInt(length);
     selectedColor = colors[eventIndex % colors.length].toARGB32().toString();
     isSlotInPast = args?.slot?.startDateTime.isBefore(DateTime.now()) ?? false;
+    _readOnlyReason = _pastSlotLockReason(args?.slot);
+    isReadOnly = _readOnlyReason != null;
     selectedStart = args?.selectedStart ?? args?.slot?.startDateTime;
     selectedEnd = args?.slot?.endDateTime;
     selectedDate =
@@ -226,7 +237,11 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
                                 ),
                               ),
                               Text(
-                                'Termin je već prošao. Možete izmijeniti samo detalje usluge.',
+                                _readOnlyReason ??
+                                    'Termin je već prošao. Do kraja dana možete '
+                                        'izmijeniti zaposlene, klijenta, usluge '
+                                        'i detalje usluge; datum i vrijeme se ne '
+                                        'mogu mijenjati.',
                                 style: theme.textTheme.labelMedium?.copyWith(
                                   color: AppColors.slate600,
                                   fontWeight: FontWeight.w400,
@@ -243,7 +258,7 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
 
                 SelectedEmployeesList(
                   anyEmployeeSelected: anyEmployeeSelected,
-                  disabled: isSlotInPast,
+                  disabled: isReadOnly,
                 ),
                 const SizedBox(height: 20),
                 const Label(title: 'Datum'),
@@ -316,13 +331,13 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
                   children: [
                     Expanded(
                       child: SizedBox(
-                        child: SelectedClientList(disabled: isSlotInPast),
+                        child: SelectedClientList(disabled: isReadOnly),
                       ),
                     ),
                     const SizedBox(width: 12),
                     GestureDetector(
                       onTap:
-                          isSlotInPast
+                          isReadOnly
                               ? null
                               : () {
                                 context.pushNamed(
@@ -336,7 +351,7 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
                         Icons.person_add,
                         size: 34,
                         color:
-                            isSlotInPast
+                            isReadOnly
                                 ? AppColors.slate400
                                 : AppColors.amber500,
                       ),
@@ -348,13 +363,14 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
                 const SizedBox(height: 8),
                 SelectedServicesList(
                   anyServiceSelected: anyServiceSelected,
-                  disabled: isSlotInPast,
+                  disabled: isReadOnly,
                 ),
                 const SizedBox(height: 20),
                 const Label(title: 'Detalji usluge'),
                 const SizedBox(height: 8),
                 TextField(
                   controller: titleController,
+                  readOnly: isReadOnly,
                   maxLines: 3,
                   textInputAction: TextInputAction.done,
                   decoration: InputDecoration(
@@ -378,14 +394,16 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
                   ),
                 ),
                 const SizedBox(height: 20),
-                PrimaryButton(
-                  onTap: handleSubmit,
-                  isLoading: _isSaving,
-                  title: isSlotInPast ? 'Sačuvaj napomenu' : 'Potvrdi',
-                  borderRadius: BorderRadius.circular(12),
-                  padding: const EdgeInsets.all(10),
-                ),
-                const SizedBox(height: 12),
+                if (!isReadOnly) ...[
+                  PrimaryButton(
+                    onTap: handleSubmit,
+                    isLoading: _isSaving,
+                    title: 'Potvrdi',
+                    borderRadius: BorderRadius.circular(12),
+                    padding: const EdgeInsets.all(10),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 if (isEditing && !isSlotInPast)
                   PrimaryButton(
                     onTap:
@@ -493,11 +511,7 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
   Future<void> handleSubmit() async {
     final title = titleController.text.trim();
 
-    // Na prošlom terminu može se mijenjati samo napomena.
-    if (isSlotInPast) {
-      _saveNote(title);
-      return;
-    }
+    if (isReadOnly) return;
 
     setState(() {
       isFormSubmitted = true;
@@ -584,6 +598,37 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
         );
   }
 
+  /// Null ako se termin smije mijenjati, inače poruka zašto ne smije.
+  ///
+  /// Istekao termin se može mijenjati samo na dan kad je istekao: zaposleni
+  /// samo termine na koje je dodijeljen, admin sve.
+  static String? _pastSlotLockReason(Slot? slot) {
+    if (slot == null || !slot.startDateTime.isBefore(DateTime.now())) {
+      return null;
+    }
+
+    final expiredOn = slot.endDateTime ?? slot.startDateTime;
+    final now = DateTime.now();
+    final isExpiryDay =
+        expiredOn.year == now.year &&
+        expiredOn.month == now.month &&
+        expiredOn.day == now.day;
+    if (!isExpiryDay) {
+      return 'Termin je prošao i više se ne može mijenjati. Istekli termin '
+          'se može mijenjati samo na dan kad je istekao.';
+    }
+
+    final user = appState.currentUser;
+    final isAdmin = user?.role == UserRole.orgOwner;
+    final isAssigned = user?.id != null && slot.employeeIds.contains(user!.id);
+    if (!isAdmin && !isAssigned) {
+      return 'Termin je prošao. Možete mijenjati samo istekle termine na '
+          'koje ste dodijeljeni.';
+    }
+
+    return null;
+  }
+
   void handleDelete() {
     getIt<SlotBloc>().add(DeleteSlot(args?.slot?.id ?? ''));
     Navigator.of(context)
@@ -593,6 +638,13 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
 
   void _validateTimeRange() {
     if (!isFormSubmitted) return;
+
+    // Na prošlom terminu vrijeme se ne mijenja, pa ga ne treba ni provjeravati
+    // (početak je ionako u prošlosti).
+    if (isSlotInPast) {
+      setState(() => isTimeRangeValid = true);
+      return;
+    }
 
     if (selectedStart == null || selectedEnd == null) {
       setState(() {
