@@ -150,13 +150,21 @@ class _AddEditServiceScreenState extends State<AddEditServiceScreen> {
       return;
     }
 
+    final parsedPrice = double.tryParse(price);
+    if (parsedPrice == null) {
+      setState(() {
+        _priceError = 'Unesite ispravnu cijenu';
+      });
+      return;
+    }
+
     if (_isEditing) {
       _serviceBloc.add(
         UpdateService(
           service: ServiceType(
             id: widget.service?.id,
             title: titleController.text,
-            price: double.parse(priceController.text),
+            price: parsedPrice,
             isActive: true,
           ),
         ),
@@ -166,7 +174,7 @@ class _AddEditServiceScreenState extends State<AddEditServiceScreen> {
         CreateService(
           service: ServiceType(
             title: titleController.text,
-            price: double.parse(priceController.text),
+            price: parsedPrice,
             isActive: true,
           ),
         ),
@@ -186,20 +194,11 @@ class PositiveDecimalTextInputFormatter extends TextInputFormatter {
     final text = newValue.text;
     if (text.isEmpty) return newValue;
 
-    // Allow only digits with at most a single decimal point.
-    final validChars = RegExp(r'^\d*\.?\d*$');
-    if (!validChars.hasMatch(text)) {
-      return oldValue;
-    }
-
-    // Disallow negative values.
-    if (text.startsWith('-')) {
-      return oldValue;
-    }
-
-    // Disallow values that are effectively zero (e.g., "0", "00", "0.0").
-    final nonZeroRemainder = text.replaceAll('0', '').replaceAll('.', '');
-    if (nonZeroRemainder.isEmpty) {
+    // Cijeli dio je "0" ili broj koji ne počinje nulom (npr. "000444" nije
+    // dozvoljeno), opciono praćen tačkom i decimalama. Nula je dozvoljena
+    // (gratis usluga).
+    final validFormat = RegExp(r'^(0|[1-9]\d*)(\.\d*)?$');
+    if (!validFormat.hasMatch(text)) {
       return oldValue;
     }
 
