@@ -22,6 +22,16 @@ class EmployeeYearChanged extends EmployeeReportEvent {
   final String year;
 }
 
+class ReportPeriodChanged extends EmployeeReportEvent {
+  const ReportPeriodChanged({required this.period});
+  final ReportPeriod period;
+}
+
+class ReportDayChanged extends EmployeeReportEvent {
+  const ReportDayChanged({required this.day});
+  final DateTime day;
+}
+
 final class EmployeeReportFetchRequested extends EmployeeReportEvent {}
 
 final class LoadEmployeeSlotsHistory extends EmployeeReportEvent {

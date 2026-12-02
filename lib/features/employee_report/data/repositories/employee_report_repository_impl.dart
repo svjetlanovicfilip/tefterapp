@@ -9,12 +9,12 @@ class EmployeeReportRepositoryImpl implements EmployeeReportRepository {
   final EmployeeReportRemoteDatasource employeeReportRemoteDatasource;
 
   @override
-  Future<QuerySnapshot<Map<String, dynamic>>> getEmployeeMonthlyReport({
+  Future<QuerySnapshot<Map<String, dynamic>>> getEmployeeReport({
     required String employeeId,
     required DateTime from,
     required DateTime to,
   }) async {
-    return employeeReportRemoteDatasource.getEmployeeMonthlyReport(
+    return employeeReportRemoteDatasource.getEmployeeReport(
       employeeId: employeeId,
       from: from,
       to: to,

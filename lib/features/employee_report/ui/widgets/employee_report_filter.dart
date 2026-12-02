@@ -1,11 +1,14 @@
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../../../../common/di/di_container.dart';
+import '../../../../common/widgets/toggle_button.dart';
 import '../../../../config/style/colors.dart';
 import '../../../employees/domain/cubit/employees_picker_cubit.dart';
 import '../../../login/data/models/user_model.dart';
 import '../../../users/domain/bloc/users_bloc.dart';
+import '../../data/models/report_period.dart';
 import '../../domain/bloc/employee_report_bloc.dart';
 
 class EmployeeReportFilter extends StatefulWidget {
@@ -19,10 +22,21 @@ class _EmployeeReportFilterState extends State<EmployeeReportFilter> {
   EmployeesPickerCubit get _employeesPickerCubit =>
       getIt<EmployeesPickerCubit>();
 
+  EmployeeReportBloc get _bloc => getIt<EmployeeReportBloc>();
+
+  late ReportPeriod _period;
+
   @override
   void initState() {
     super.initState();
     _employeesPickerCubit.clear();
+    _period = _bloc.period;
+  }
+
+  void _onPeriodChanged(ReportPeriod period) {
+    if (_period == period) return;
+    setState(() => _period = period);
+    _bloc.add(ReportPeriodChanged(period: period));
   }
 
   @override
@@ -30,24 +44,54 @@ class _EmployeeReportFilterState extends State<EmployeeReportFilter> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       decoration: const BoxDecoration(color: AppColors.slate900),
-      child: Row(
+      child: Column(
         spacing: 16,
         children: [
-          const Expanded(flex: 2, child: _EmployeePicker()),
           Container(
-            padding: const EdgeInsets.all(8),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            constraints: const BoxConstraints(minHeight: 48),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(12),
-              color: AppColors.slate200,
+              color: AppColors.slate700,
             ),
-            child: const Row(
+            child: Row(
+              spacing: 4,
               children: [
-                Icon(Icons.calendar_month, color: AppColors.slate400),
-                SizedBox(width: 4),
-                _MonthPicker(),
-                _YearPicker(),
+                for (final period in ReportPeriod.values)
+                  Expanded(
+                    child: ToggleButton(
+                      title: period.label,
+                      isActive: _period == period,
+                      onTap: () => _onPeriodChanged(period),
+                    ),
+                  ),
               ],
             ),
+          ),
+          Row(
+            spacing: 16,
+            children: [
+              const Expanded(flex: 2, child: _EmployeePicker()),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  color: AppColors.slate200,
+                ),
+                child: switch (_period) {
+                  ReportPeriod.daily => const _DayPicker(),
+                  ReportPeriod.monthly => const Row(
+                    children: [
+                      Icon(Icons.calendar_month, color: AppColors.slate400),
+                      SizedBox(width: 4),
+                      _MonthPicker(),
+                      _YearPicker(),
+                    ],
+                  ),
+                },
+              ),
+            ],
           ),
         ],
       ),
@@ -58,6 +102,59 @@ class _EmployeeReportFilterState extends State<EmployeeReportFilter> {
   void dispose() {
     super.dispose();
     _employeesPickerCubit.clear();
+  }
+}
+
+class _DayPicker extends StatefulWidget {
+  const _DayPicker();
+
+  @override
+  State<_DayPicker> createState() => _DayPickerState();
+}
+
+class _DayPickerState extends State<_DayPicker> {
+  late DateTime _selectedDay;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedDay = getIt<EmployeeReportBloc>().selectedDay;
+  }
+
+  Future<void> _pickDay() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 1, 12, 31),
+      currentDate: now,
+      initialDate: _selectedDay,
+      confirmText: 'Potvrdi',
+      cancelText: 'Odustani',
+      helpText: 'Odaberite datum',
+    );
+    if (picked == null || !mounted) return;
+
+    setState(() => _selectedDay = picked);
+    getIt<EmployeeReportBloc>().add(ReportDayChanged(day: picked));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _pickDay,
+      child: Row(
+        children: [
+          const Icon(Icons.today, color: AppColors.slate400),
+          const SizedBox(width: 4),
+          Text(
+            DateFormat('dd.MM.yyyy').format(_selectedDay),
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -78,8 +175,14 @@ class _YearPickerState extends State<_YearPicker> {
   @override
   void initState() {
     super.initState();
+    final bloc = getIt<EmployeeReportBloc>();
+    // Zadrži godinu izabranu ranije (npr. pri povratku na mjesečni tab).
+    if (bloc.selectedYear.isNotEmpty) {
+      _selectedYear = bloc.selectedYear;
+      return;
+    }
     _selectedYear = DateTime.now().year.toString();
-    getIt<EmployeeReportBloc>().add(EmployeeYearChanged(year: _selectedYear));
+    bloc.add(EmployeeYearChanged(year: _selectedYear));
   }
 
   @override
@@ -136,10 +239,14 @@ class _MonthPickerState extends State<_MonthPicker> {
   @override
   void initState() {
     super.initState();
+    final bloc = getIt<EmployeeReportBloc>();
+    // Zadrži mjesec izabran ranije (npr. pri povratku na mjesečni tab).
+    if (bloc.selectedMonth != -1) {
+      _selectedMonth = months[bloc.selectedMonth];
+      return;
+    }
     _selectedMonth = months[DateTime.now().month - 1];
-    getIt<EmployeeReportBloc>().add(
-      EmployeeMonthChanged(month: months.indexOf(_selectedMonth)),
-    );
+    bloc.add(EmployeeMonthChanged(month: months.indexOf(_selectedMonth)));
   }
 
   @override

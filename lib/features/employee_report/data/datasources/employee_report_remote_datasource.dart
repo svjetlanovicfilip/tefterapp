@@ -8,7 +8,7 @@ class EmployeeReportRemoteDatasource {
 
   final FirebaseFirestore firebaseFirestore;
 
-  Future<QuerySnapshot<Map<String, dynamic>>> getEmployeeMonthlyReport({
+  Future<QuerySnapshot<Map<String, dynamic>>> getEmployeeReport({
     required String employeeId,
     required DateTime from,
     required DateTime to,

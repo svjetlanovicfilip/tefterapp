@@ -28,7 +28,7 @@ class _EmployeeReportScreenState extends State<EmployeeReportScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: const CustomAppBar(title: Text('Mjesečni izvještaj')),
+      appBar: const CustomAppBar(title: Text('Izvještaji')),
       body: SafeArea(
         child: CustomScrollView(
           slivers: [

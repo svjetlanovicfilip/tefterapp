@@ -14,6 +14,7 @@ import '../../../settings/data/client.dart';
 import '../../../settings/domain/bloc/clients_bloc.dart';
 import '../../../users/domain/bloc/users_bloc.dart';
 import '../../data/models/employee_report.dart';
+import '../../data/models/report_period.dart';
 import '../../data/models/slot_details.dart';
 import '../../data/repositories/employee_report_repository.dart';
 
@@ -28,6 +29,8 @@ class EmployeeReportBloc
     on<EmployeeChanged>(_onEmployeeChanged);
     on<EmployeeMonthChanged>(_onEmployeeMonthChanged);
     on<EmployeeYearChanged>(_onEmployeeYearChanged);
+    on<ReportPeriodChanged>(_onReportPeriodChanged);
+    on<ReportDayChanged>(_onReportDayChanged);
     on<LoadEmployeeSlotsHistory>(_onLoadEmployeeSlotsHistory);
   }
 
@@ -36,6 +39,21 @@ class EmployeeReportBloc
   String _selectedEmployeeId = '';
   int _selectedMonth = -1;
   String _selectedYear = '';
+  ReportPeriod _period = ReportPeriod.daily;
+  DateTime _selectedDay = _today();
+
+  ReportPeriod get period => _period;
+  DateTime get selectedDay => _selectedDay;
+  int get selectedMonth => _selectedMonth;
+  String get selectedYear => _selectedYear;
+
+  // Posljednji učitan izvještaj po tabu, da se vrati pri povratku na tab.
+  final Map<ReportPeriod, _PeriodReportCache> _cache = {};
+
+  static DateTime _today() {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day);
+  }
 
   final List<SlotDetails> _slots = [];
 
@@ -72,18 +90,37 @@ class EmployeeReportBloc
 
     emit(EmployeeReportFetching());
 
-    final from = DateTime(int.parse(_selectedYear), _selectedMonth + 1);
-    // Prvi dan sljedećeg mjeseca u 00:00, ne uključuje se.
-    final to = DateTime(int.parse(_selectedYear), _selectedMonth + 2);
+    // Korisnik može promijeniti tab ili zaposlenog dok upit traje.
+    final period = _period;
+    final employeeId = _selectedEmployeeId;
+
+    final DateTime from;
+    final DateTime to;
+    switch (period) {
+      case ReportPeriod.daily:
+        from = _selectedDay;
+        // Sljedeći dan u 00:00, ne uključuje se.
+        to = DateTime(
+          _selectedDay.year,
+          _selectedDay.month,
+          _selectedDay.day + 1,
+        );
+      case ReportPeriod.monthly:
+        from = DateTime(int.parse(_selectedYear), _selectedMonth + 1);
+        // Prvi dan sljedećeg mjeseca u 00:00, ne uključuje se.
+        to = DateTime(int.parse(_selectedYear), _selectedMonth + 2);
+    }
 
     final QuerySnapshot<Map<String, dynamic>> result;
     try {
-      result = await employeeReportRepository.getEmployeeMonthlyReport(
-        employeeId: _selectedEmployeeId,
+      result = await employeeReportRepository.getEmployeeReport(
+        employeeId: employeeId,
         from: from,
         to: to,
       );
     } on Exception catch (_) {
+      _cache.remove(period);
+      if (period != _period) return;
       emit(
         const EmployeeReportFailure(
           message: 'Izvještaj nije učitan. Pokušajte ponovo.',
@@ -92,8 +129,8 @@ class EmployeeReportBloc
       return;
     }
 
-    // Upit vraća i termine koji počinju prije mjeseca a završavaju u njemu;
-    // takav termin pripada prethodnom mjesecu.
+    // Upit vraća i termine koji počinju prije perioda a završavaju u njemu;
+    // takav termin pripada prethodnom periodu.
     final slots =
         result.docs
             .map((doc) => Slot.fromJson(doc.data(), doc.id))
@@ -101,7 +138,7 @@ class EmployeeReportBloc
             .toList();
 
     final employee = _users.firstWhereOrNull(
-      (user) => user.id == _selectedEmployeeId,
+      (user) => user.id == employeeId,
     );
 
     double totalEarnings = 0;
@@ -111,8 +148,7 @@ class EmployeeReportBloc
     // total clients are the number of unique client ids in the slots
     final totalClients = slots.map((slot) => slot.clientId).toSet().length;
 
-    // clear the slots list
-    _slots.clear();
+    final slotDetails = <SlotDetails>[];
 
     for (final slot in slots) {
       final services = _getServicesFromSlot(slot.serviceIds);
@@ -129,7 +165,7 @@ class EmployeeReportBloc
 
       totalServices += services.length;
 
-      _slots.add(
+      slotDetails.add(
         SlotDetails(
           startDateTime: slot.startDateTime,
           endDateTime: slot.endDateTime ?? DateTime.now(),
@@ -145,7 +181,7 @@ class EmployeeReportBloc
     }
 
     final report = EmployeeReport(
-      employeeId: _selectedEmployeeId,
+      employeeId: employeeId,
       employeeName: employee?.name ?? '',
       employeeEmail: employee?.email ?? '',
       totalEarnings: totalEarnings,
@@ -153,6 +189,19 @@ class EmployeeReportBloc
       totalClients: totalClients,
       totalServices: totalServices,
     );
+
+    _cache[period] = _PeriodReportCache(
+      employeeId: employeeId,
+      report: report,
+      slots: slotDetails,
+    );
+
+    if (period != _period) return;
+
+    _slots
+      ..clear()
+      ..addAll(slotDetails);
+    _currentPage = 0;
 
     emit(EmployeeReportFetched(report: report));
   }
@@ -229,6 +278,81 @@ class EmployeeReportBloc
     add(EmployeeReportFetchRequested());
   }
 
+  void _onReportPeriodChanged(
+    ReportPeriodChanged event,
+    Emitter<EmployeeReportState> emit,
+  ) {
+    if (_period == event.period) {
+      return;
+    }
+
+    // Svaki tab pamti svoj izbor (dan / mjesec i godina) i posljednji
+    // učitan izvještaj. Zaposleni je zajednički za oba taba.
+    _period = event.period;
+    _currentPage = 0;
+
+    final cached = _cache[_period];
+
+    if (cached == null) {
+      // Za ovaj tab još ništa nije učitano.
+      _isInitial = true;
+      _slots.clear();
+      emit(
+        _selectedEmployeeId.isNotEmpty
+            ? EmployeeSelected()
+            : EmployeeReportInitial(),
+      );
+      return;
+    }
+
+    _isInitial = false;
+
+    if (cached.employeeId == _selectedEmployeeId) {
+      _slots
+        ..clear()
+        ..addAll(cached.slots);
+      emit(EmployeeReportFetched(report: cached.report));
+      return;
+    }
+
+    // U međuvremenu je izabran drugi zaposleni; učitaj za njega.
+    _slots.clear();
+    if (!isEverythingSelected()) {
+      emit(EmployeeReportInitial());
+      return;
+    }
+    emit(EmployeeReportFetching());
+    add(EmployeeReportFetchRequested());
+  }
+
+  void _onReportDayChanged(
+    ReportDayChanged event,
+    Emitter<EmployeeReportState> emit,
+  ) {
+    final day = DateTime(event.day.year, event.day.month, event.day.day);
+    if (_selectedDay == day) {
+      return;
+    }
+
+    _selectedDay = day;
+    _refetchAfterFilterChange(emit);
+  }
+
+  void _refetchAfterFilterChange(Emitter<EmployeeReportState> emit) {
+    if (_isInitial) {
+      return;
+    }
+
+    if (!isEverythingSelected()) {
+      emit(EmployeeReportInitial());
+      return;
+    }
+
+    emit(EmployeeReportFetching());
+
+    add(EmployeeReportFetchRequested());
+  }
+
   Future<void> _onLoadEmployeeSlotsHistory(
     LoadEmployeeSlotsHistory event,
     Emitter<EmployeeReportState> emit,
@@ -255,15 +379,33 @@ class EmployeeReportBloc
 
   bool isEverythingSelected() =>
       _selectedEmployeeId.isNotEmpty &&
-      _selectedMonth != -1 &&
-      _selectedYear.isNotEmpty;
+      switch (_period) {
+        ReportPeriod.daily => true,
+        ReportPeriod.monthly =>
+          _selectedMonth != -1 && _selectedYear.isNotEmpty,
+      };
 
   void resetState() {
     _selectedEmployeeId = '';
     _selectedMonth = -1;
     _selectedYear = '';
+    _period = ReportPeriod.daily;
+    _selectedDay = _today();
+    _cache.clear();
     _isInitial = true;
     _slots.clear();
     _currentPage = 0;
   }
+}
+
+class _PeriodReportCache {
+  const _PeriodReportCache({
+    required this.employeeId,
+    required this.report,
+    required this.slots,
+  });
+
+  final String employeeId;
+  final EmployeeReport report;
+  final List<SlotDetails> slots;
 }

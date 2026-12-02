@@ -56,7 +56,7 @@ class SettingsScreen extends StatelessWidget {
                 ),
               if (appState.currentUser?.role == UserRole.orgOwner)
                 _SettingsMenuItem(
-                  label: 'Mjesečni izvještaj',
+                  label: 'Izvještaji',
                   icon: Icons.calendar_month_outlined,
                   onTap: () {
                     context.pushNamed(Routes.employeeReport);
